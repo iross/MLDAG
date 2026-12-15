@@ -1446,7 +1446,7 @@ class ExperimentAnalyzer:
         box_data = [raw_data[raw_data['Targeted Resource'] == r]['Transfer Input Duration (minutes)'].values
                     for r in resources]
 
-        bp = ax1.boxplot(box_data, labels=formatted_resources, patch_artist=True)
+        bp = ax1.boxplot(box_data, tick_labels=formatted_resources, patch_artist=True)
         for patch, color in zip(bp['boxes'], colors):
             patch.set_facecolor(color)
             patch.set_alpha(0.7)
