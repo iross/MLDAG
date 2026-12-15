@@ -31,6 +31,9 @@ _REMOTE_KEYS = {"host", "path", "dags"}
 _ALLOWED_KEYS = {"name", "pools", "log", "finished", "standalone"} | _REMOTE_KEYS
 
 
+# Marker mldag-pull leaves in data/<name>/ when the experiment's files are not on its host yet.
+NOT_SUBMITTED = "NOT_SUBMITTED"
+
 class RegistryError(ValueError):
     """The registry file is malformed or inconsistent."""
 
@@ -67,6 +70,14 @@ class Registry:
     def experiment_dir(self, experiment: Experiment) -> Path:
         return self.data_dir / experiment.name
 
+    def not_submitted(self, experiment: Experiment) -> bool:
+        """True if the last mldag-pull found the experiment's DAG or log missing on its host."""
+        return (self.experiment_dir(experiment) / NOT_SUBMITTED).exists()
+
+    def unsubmitted(self, pool: str) -> List[Experiment]:
+        """Experiments in pool that reports skip because they were not submitted yet."""
+        return [e for e in self.in_pool(pool) if e.is_remote and self.not_submitted(e)]
+
     def pools(self) -> List[str]:
         return sorted({pool for e in self.experiments for pool in e.pools})
 
@@ -80,11 +91,14 @@ class Registry:
     def dag_files(self, pool: str) -> List[Path]:
         return [
             self.experiment_dir(e) / dag
-            for e in self.in_pool(pool) if e.is_remote for dag in e.dags
+            for e in self._submitted(pool) for dag in e.dags
         ]
 
     def metl_logs(self, pool: str) -> List[Path]:
-        return [self.experiment_dir(e) / e.log for e in self.in_pool(pool) if e.is_remote]
+        return [self.experiment_dir(e) / e.log for e in self._submitted(pool)]
+
+    def _submitted(self, pool: str) -> List[Experiment]:
+        return [e for e in self.in_pool(pool) if e.is_remote and not self.not_submitted(e)]
 
     def standalone_dir(self, pool: str) -> Optional[Path]:
         dirs = [e.standalone for e in self.in_pool(pool) if not e.is_remote]

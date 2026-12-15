@@ -1438,8 +1438,14 @@ def _generator_from_registry(parser: argparse.ArgumentParser, args: argparse.Nam
         dag_files = registry.dag_files(args.pool)
         metl_logs = registry.metl_logs(args.pool)
         standalone = registry.standalone_dir(args.pool)
+        unsubmitted = registry.unsubmitted(args.pool)
     except RegistryError as err:
         parser.error(f"registry error: {err}")
+    for experiment in unsubmitted:
+        print(f"warning: skipping {experiment.name}: not submitted as of the last mldag-pull",
+              file=sys.stderr)
+    if not dag_files and standalone is None:
+        parser.error(f"pool {args.pool!r} has no submitted experiments to report")
     missing = [str(p) for p in [*dag_files, *metl_logs] if not p.exists()]
     if missing:
         parser.error(f"pool {args.pool!r} files not pulled yet (run mldag-pull): {', '.join(missing)}")
