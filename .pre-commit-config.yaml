@@ -1,29 +1,17 @@
+# Install once per checkout: prek install (or pre-commit install)
 repos:
-  - repo: https://github.com/pre-commit/pre-commit-hooks
-    rev: v5.0.0
+  - repo: https://github.com/gitleaks/gitleaks
+    rev: 83d9cd684c87d95d656c1458ef04895a7f1cbd8e  # v8.30.1
     hooks:
-      - id: trailing-whitespace
-      - id: end-of-file-fixer
-      - id: check-yaml
-      - id: check-added-large-files
-      - id: check-merge-conflict
-
-  - repo: https://github.com/psf/black
-    rev: 25.1.0
-    hooks:
-      - id: black
-
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.11.13
-    hooks:
-      - id: ruff
-        args: [--fix]
+      - id: gitleaks
 
   - repo: local
     hooks:
+      # Includes the end-to-end report tests (tests/report/test_report_end_to_end.py), so a
+      # plotting call broken by a dependency change fails here instead of in a monthly report.
       - id: pytest
         name: pytest
         entry: uv run pytest tests/ -q
         language: system
         pass_filenames: false
-        always_run: true
+        files: ^(mldag/|tests/|pyproject\.toml$|uv\.lock$)

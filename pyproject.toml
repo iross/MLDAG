@@ -32,6 +32,7 @@ dependencies = [
 [project.scripts]
 mldag-gen     = "mldag.daggen:app"
 mldag-csv     = "mldag.report.csv:main"
+mldag-pull    = "mldag.pull:main"
 mldag-report  = "mldag.report.experiment:main"
 mldag-monitor = "mldag.monitor.htcondor:main"
 mldag-dashboard = "mldag.dashboard:main"

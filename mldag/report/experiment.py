@@ -22,6 +22,7 @@ import numpy as np
 import seaborn as sns
 import matplotlib.pyplot as plt
 import re
+import sys
 from pathlib import Path
 from typing import Dict, List, Tuple, Optional
 import warnings
@@ -125,7 +126,7 @@ class ExperimentAnalyzer:
 
         CSVs written before mldag-csv added 'Inferred Site' only have the recorded name.
         """
-        site = df['GLIDEIN Resource Name'].replace('', pd.NA)
+        site = df['GLIDEIN Resource Name'].astype(object).replace('', pd.NA)
         if 'Inferred Site' in df.columns:
             site = site.fillna(df['Inferred Site'].replace('', pd.NA))
         return site
@@ -1345,13 +1346,13 @@ class ExperimentAnalyzer:
         colors = self.get_resource_colors(resources)
 
         cumulative_data = {}
-        total_daily_gpu_hours = pd.Series(0, index=date_range)
+        total_daily_gpu_hours = pd.Series(0.0, index=date_range)
 
         for i, resource in enumerate(resources):
             resource_data = daily_gpu_hours[daily_gpu_hours['Targeted Resource'] == resource]
 
             # Create a complete date series with zeros for missing dates
-            resource_series = pd.Series(0, index=date_range)
+            resource_series = pd.Series(0.0, index=date_range)
 
             # Fill in actual GPU hours
             for _, row in resource_data.iterrows():
@@ -1446,7 +1447,7 @@ class ExperimentAnalyzer:
         box_data = [raw_data[raw_data['Targeted Resource'] == r]['Transfer Input Duration (minutes)'].values
                     for r in resources]
 
-        bp = ax1.boxplot(box_data, labels=formatted_resources, patch_artist=True)
+        bp = ax1.boxplot(box_data, tick_labels=formatted_resources, patch_artist=True)
         for patch, color in zip(bp['boxes'], colors):
             patch.set_facecolor(color)
             patch.set_alpha(0.7)
@@ -2131,11 +2132,13 @@ Examples:
     except FileNotFoundError as e:
         print(f"❌ Error: {e}")
         print(f"Make sure {args.input_file} exists and contains valid experiment data.")
+        sys.exit(1)
     except Exception as e:
         print(f"❌ Unexpected error: {e}")
         if args.verbose:
             import traceback
             traceback.print_exc()
+        sys.exit(1)
 
 
 if __name__ == "__main__":
