@@ -1749,14 +1749,22 @@ class ExperimentAnalyzer:
         return resource
 
     @staticmethod
-    def _split_by_run_type(df: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
+    def _is_single_protein(df: pd.DataFrame) -> pd.Series:
+        return df['Protein'].notna() & (df['Protein'] != '')
+
+    def _split_by_run_type(self, df: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
         """Split attempts into single-protein runs (their DAG sets protein=) and the rest.
 
-        Returns an empty list for CSVs written before mldag-csv added the 'Protein' column.
+        Returns an empty list unless the report's full data (all time) has both kinds of run,
+        so the This Period and All Time columns always carry the same rows. Also empty for
+        CSVs written before mldag-csv added the 'Protein' column.
         """
         if 'Protein' not in df.columns:
             return []
-        single_protein = df['Protein'].notna() & (df['Protein'] != '')
+        everywhere = self._is_single_protein(self.all_df)
+        if everywhere.all() or not everywhere.any():
+            return []
+        single_protein = self._is_single_protein(df)
         return [('Single-protein', df[single_protein]), ('Global baseline', df[~single_protein])]
 
     def _headline_totals(self, df: pd.DataFrame) -> dict:

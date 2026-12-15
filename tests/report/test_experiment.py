@@ -289,3 +289,43 @@ def test_executive_summary_skips_split_without_protein_column(tmp_path):
     lines = analyzer._build_executive_summary_lines()
 
     assert not any("Single-protein" in line for line in lines)
+
+
+def _with_proteins(csv_path, proteins):
+    df = pd.read_csv(csv_path)
+    df["Protein"] = proteins
+    df["Number of GPUs"] = 1
+    df.to_csv(csv_path, index=False)
+
+
+def test_executive_summary_skips_split_when_all_runs_are_global(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv", [("run0-train_epoch29", "2026-09-01 10:00", "2026-09-01 12:00")]
+    )
+    _with_proteins(csv_path, [None])
+
+    analyzer = ExperimentAnalyzer(str(csv_path), str(tmp_path / "out"))
+    lines = analyzer._build_executive_summary_lines()
+
+    assert not any("Single-protein" in line for line in lines)
+
+
+def test_executive_summary_month_keeps_split_when_period_has_one_run_type(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv",
+        [
+            ("run0-train_epoch29", "2026-08-20 10:00", "2026-08-20 12:00"),
+            ("run1-train_epoch29", "2026-09-10 10:00", "2026-09-10 12:00"),
+        ],
+    )
+    _with_proteins(csv_path, ["avgfp", None])
+
+    start, end = _parse_month("2026-09")
+    analyzer = ExperimentAnalyzer(
+        str(csv_path), str(tmp_path / "out"), start_date=start, end_date=end
+    )
+    lines = [line.split() for line in analyzer._build_executive_summary_lines()]
+    epochs_at = lines.index(["Completed", "Epochs", "1", "2"])
+
+    assert lines[epochs_at + 1] == ["Single-protein", "0", "1"]
+    assert lines[epochs_at + 2] == ["Global", "baseline", "1", "1"]
