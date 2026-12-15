@@ -131,15 +131,16 @@ class SimpleCSVGenerator:
         print(f"Found DAG nodes log files: {self.nodes_log_files}")
         print(f"Found metl.log files: {self.metl_logs}")
 
-    def parse_dag_files(self) -> Tuple[Dict[str, str], Dict[Tuple[str, str], str],
+    def parse_dag_files(self) -> Tuple[Dict[str, List[str]], Dict[Tuple[str, str], str],
                                        Dict[Tuple[str, str], str], Dict[Tuple[str, str], str]]:
         """Parse DAG files to extract job name to DAG source mapping, resource names, run UUIDs, and proteins.
 
         Returns:
-            Tuple of (job_to_dag_mapping, (job_name, dag_source)_to_resource_mapping,
+            Tuple of (job_name_to_dag_sources (every DAG defining the job, in --dag-files order),
+            (job_name, dag_source)_to_resource_mapping,
             (job_name, dag_source)_to_run_uuid_mapping, (job_name, dag_source)_to_protein_mapping)
         """
-        job_to_dag = {}
+        job_to_dag: Dict[str, List[str]] = {}
         job_to_dag_files: Dict[str, Set[str]] = {}
         job_dag_to_resource = {}
         job_dag_to_run_uuid = {}
@@ -158,7 +159,9 @@ class SimpleCSVGenerator:
                         parts = line.split()
                         if len(parts) >= 2:
                             job_name = parts[1]
-                            job_to_dag[job_name] = dag_source
+                            sources = job_to_dag.setdefault(job_name, [])
+                            if dag_source not in sources:
+                                sources.append(dag_source)
                             job_to_dag_files.setdefault(job_name, set()).add(dag_file)
 
                 # Parse VARS lines to extract ResourceName and run_uuid for this specific DAG
@@ -1065,6 +1068,24 @@ class SimpleCSVGenerator:
                 attempt['gpu_id'] = first_gpu.get('Id', '')
                 attempt['gpu_pci_bus_id'] = first_gpu.get('DevicePciBusId', '')
 
+    @staticmethod
+    def _dag_for_unmapped_cluster(cluster_id: int, candidates: List[str],
+                                  dag_mappings: Dict[str, Dict[int, str]]) -> str:
+        """Pick the DAG for a cluster that no .dagman.out lists, from DAGs sharing its job name.
+
+        A DAG whose .dagman.out starts at a later cluster ID was submitted after this
+        cluster, so it can't own it (cluster IDs only grow on one schedd). Of the DAGs left,
+        the last one in --dag-files order wins. If the cluster predates every candidate (e.g.
+        an earlier run whose .dagman.out was overwritten), the earliest-started DAG wins.
+        """
+        eligible = [
+            dag for dag in candidates
+            if not dag_mappings.get(dag) or min(dag_mappings[dag]) <= cluster_id
+        ]
+        if eligible:
+            return eligible[-1]
+        return min(candidates, key=lambda dag: min(dag_mappings[dag]))
+
     def extract_job_name_from_metl(self, cluster_id: int) -> Optional[str]:
         """Try to extract job name from DAG Node info in metl.log submission events.
 
@@ -1115,7 +1136,8 @@ class SimpleCSVGenerator:
                     job_name = self.extract_job_name_from_metl(cluster_id)
 
                     if job_name and job_name in job_to_dag:
-                        dag_source = job_to_dag[job_name]
+                        dag_source = self._dag_for_unmapped_cluster(
+                            cluster_id, job_to_dag[job_name], dag_mappings)
                     elif job_name:
                         # Job name found in metl.log but not in DAG files
                         dag_source = "not_in_dag"
