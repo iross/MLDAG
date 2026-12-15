@@ -30,6 +30,7 @@ import warnings
 warnings.filterwarnings('ignore', category=FutureWarning)
 
 EPOCHS_PER_MODEL = 30
+UNRECORDED_OSPOOL_SITE = 'ospool (site not recorded)'
 
 class ExperimentAnalyzer:
     """Main class for analyzing experiment data and generating reports."""
@@ -108,11 +109,24 @@ class ExperimentAnalyzer:
         # Clean up status column
         df['Final Status'] = df['Final Status'].fillna('unknown')
 
+        df['OSPool Site'] = self._ospool_site(df)
+
         # Categorize success/failure
         successful_statuses = {'completed', 'checkpointed'}
         df['Is Successful'] = df['Final Status'].isin(successful_statuses)
 
         return df
+
+    @staticmethod
+    def _ospool_site(df: pd.DataFrame) -> pd.Series:
+        """Return each attempt's recorded GLIDEIN site, else its inferred site, else NA.
+
+        CSVs written before mldag-csv added 'Inferred Site' only have the recorded name.
+        """
+        site = df['GLIDEIN Resource Name'].replace('', pd.NA)
+        if 'Inferred Site' in df.columns:
+            site = site.fillna(df['Inferred Site'].replace('', pd.NA))
+        return site
 
     @staticmethod
     def _recent_bounds(hours: int) -> Tuple[pd.Timestamp, pd.Timestamp]:
@@ -244,11 +258,11 @@ class ExperimentAnalyzer:
         # Combine epoch jobs and standalone jobs for processing
         all_jobs = pd.concat([epoch_jobs, standalone_jobs], ignore_index=True)
 
-        # Create a new column that uses GLIDEIN Resource Name for OSPool, Targeted Resource for others
+        # Create a new column that uses the OSPool site for OSPool, Targeted Resource for others
         def get_resource_with_glidein(row):
             targeted = row['Targeted Resource']
-            if targeted == 'ospool' and pd.notna(row['GLIDEIN Resource Name']) and row['GLIDEIN Resource Name']:
-                return row['GLIDEIN Resource Name']
+            if targeted == 'ospool' and pd.notna(row['OSPool Site']):
+                return row['OSPool Site']
             return targeted
 
         all_jobs['Resource (with GLIDEIN)'] = all_jobs.apply(get_resource_with_glidein, axis=1)
@@ -293,8 +307,8 @@ class ExperimentAnalyzer:
     def extract_ospool_site_stats(self) -> pd.DataFrame:
         """Extract per-site epoch completion statistics for OSPool jobs.
 
-        Breaks out OSPool's aggregate numbers by GLIDEIN Resource Name (the
-        actual site an OSPool job landed on), using the same longest-execution-
+        Breaks out OSPool's aggregate numbers by OSPool Site (the recorded or
+        inferred site an OSPool job landed on), using the same longest-execution-
         per-job selection as extract_epoch_stats().
         """
         epoch_data = self.df[
@@ -306,8 +320,7 @@ class ExperimentAnalyzer:
         if epoch_data.empty:
             return pd.DataFrame()
 
-        glidein = epoch_data['GLIDEIN Resource Name']
-        epoch_data['Site'] = glidein.where(glidein.notna() & (glidein != ''), 'Unknown')
+        epoch_data['Site'] = epoch_data['OSPool Site'].fillna('Unknown')
 
         longest_executions = epoch_data.loc[
             epoch_data.groupby(['DAG Source', 'Job Name'])['Execution Duration (seconds)'].idxmax()
@@ -1496,16 +1509,13 @@ class ExperimentAnalyzer:
             print("No transfer timing data with valid times")
             return
 
-        # For OSPool, use GLIDEIN Resource Name; for others, use Targeted Resource
+        # For OSPool, use the OSPool site; for others, use Targeted Resource
         def get_site_label(row):
             resource = row['Targeted Resource']
             if pd.isna(resource):
                 return 'Unknown'
             if resource.lower() == 'ospool':
-                glidein = row.get('GLIDEIN Resource Name', 'Unknown')
-                if pd.isna(glidein) or glidein == '':
-                    return 'Unknown'
-                return glidein
+                return 'Unknown' if pd.isna(row['OSPool Site']) else row['OSPool Site']
             else:
                 return resource
 
@@ -1728,34 +1738,52 @@ class ExperimentAnalyzer:
 
     @staticmethod
     def _site_label(row: pd.Series) -> str:
-        """Return the GLIDEIN site when recorded, else the targeted resource."""
-        glidein = row['GLIDEIN Resource Name']
-        if pd.notna(glidein) and glidein != '':
-            return glidein
+        """Return the OSPool site when recorded or inferred, else the targeted resource."""
+        if pd.notna(row['OSPool Site']):
+            return row['OSPool Site']
         resource = row['Targeted Resource']
         if pd.isna(resource) or resource == '':
             return 'Unknown'
         if resource.lower() == 'ospool':
-            return 'ospool (site not recorded)'
+            return UNRECORDED_OSPOOL_SITE
         return resource
 
+    @staticmethod
+    def _split_by_run_type(df: pd.DataFrame) -> list[tuple[str, pd.DataFrame]]:
+        """Split attempts into single-protein runs (their DAG sets protein=) and the rest.
+
+        Returns an empty list for CSVs written before mldag-csv added the 'Protein' column.
+        """
+        if 'Protein' not in df.columns:
+            return []
+        single_protein = df['Protein'].notna() & (df['Protein'] != '')
+        return [('Single-protein', df[single_protein]), ('Global baseline', df[~single_protein])]
+
     def _headline_totals(self, df: pd.DataFrame) -> dict:
-        """Return headline counts and the GPU devices and sites behind the GPU hours."""
+        """Return ordered (label, count) headline pairs and the GPU devices and sites behind them."""
         gpu_rows = self._gpu_usage_rows(df)
         if gpu_rows.empty:
             devices, sites = set(), set()
         else:
             devices = set(gpu_rows['GPU Device Name'].map(self._gpu_device_label))
             sites = set(gpu_rows.apply(self._site_label, axis=1))
+        run_types = self._split_by_run_type(df)
+        counts = [('Completed Epochs', self._count_completed_epochs(df))]
+        counts += [(f'  {label}', self._count_completed_epochs(part)) for label, part in run_types]
+        counts.append((f'Completed Models ({EPOCHS_PER_MODEL} epochs done)',
+                       self._count_completed_models(df)))
+        counts += [(f'  {label}', self._count_completed_models(part)) for label, part in run_types]
+        counts.append(('GPU Hours', float(gpu_rows['GPU Hours'].sum())))
+        counts += [
+            (f'  {label}', float(self._gpu_usage_rows(part)['GPU Hours'].sum()))
+            for label, part in run_types
+        ]
+        counts += [
+            ('GPU Device Types', len(devices)),
+            ('Sites', len(sites - {UNRECORDED_OSPOOL_SITE})),
+        ]
         return {
-            'counts': {
-                'Completed Epochs': self._count_completed_epochs(df),
-                f'Completed Models ({EPOCHS_PER_MODEL} epochs done)':
-                    self._count_completed_models(df),
-                'GPU Hours': float(gpu_rows['GPU Hours'].sum()),
-                'GPU Device Types': len(devices),
-                'Sites': len(sites),
-            },
+            'counts': counts,
             'GPU Devices': devices,
             'Sites': sites,
         }
@@ -1775,14 +1803,14 @@ class ExperimentAnalyzer:
         all_time = self._headline_totals(self.all_df)
         this_period = None
         if self.period is None:
-            for label, value in all_time['counts'].items():
+            for label, value in all_time['counts']:
                 lines.append(f"{label}: {value:,.0f}")
         else:
             this_period = self._headline_totals(self._ended_in_period(self.all_df))
-            width = max(len(label) for label in all_time['counts'])
+            width = max(len(label) for label, _ in all_time['counts'])
             lines.append(f"{'':<{width}}  {'This Period':>12}  {'All Time':>12}")
-            for label, total_value in all_time['counts'].items():
-                period_value = this_period['counts'][label]
+            for (label, total_value), (_, period_value) in zip(
+                    all_time['counts'], this_period['counts']):
                 lines.append(f"{label:<{width}}  {period_value:>12,.0f}  {total_value:>12,.0f}")
 
         for key in ('GPU Devices', 'Sites'):
