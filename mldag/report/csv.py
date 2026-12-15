@@ -1425,6 +1425,31 @@ class SimpleCSVGenerator:
                     })
 
 
+def _generator_from_registry(parser: argparse.ArgumentParser, args: argparse.Namespace) -> SimpleCSVGenerator:
+    """Build the generator from one pool of an experiment registry."""
+    from mldag.registry import RegistryError, load_registry
+
+    if not args.pool:
+        parser.error("--registry needs --pool")
+    if args.dag_files or args.metl_logs or args.include_standalone:
+        parser.error("--registry can't be combined with --dag-files, --metl-logs or --include-standalone")
+    try:
+        registry = load_registry(Path(args.registry))
+        dag_files = registry.dag_files(args.pool)
+        metl_logs = registry.metl_logs(args.pool)
+        standalone = registry.standalone_dir(args.pool)
+    except RegistryError as err:
+        parser.error(f"registry error: {err}")
+    missing = [str(p) for p in [*dag_files, *metl_logs] if not p.exists()]
+    if missing:
+        parser.error(f"pool {args.pool!r} files not pulled yet (run mldag-pull): {', '.join(missing)}")
+    return SimpleCSVGenerator(
+        [str(p) for p in dag_files], metl_logs=[str(p) for p in metl_logs],
+        include_standalone=standalone is not None,
+        standalone_dir=str(standalone) if standalone else "standalone",
+    )
+
+
 def main():
     """Main entry point."""
     parser = argparse.ArgumentParser(
@@ -1447,6 +1472,8 @@ Examples:
     )
 
     parser.add_argument("--output", "-o", default="job_summary.csv", help="Output CSV file path (default: job_summary.csv)")
+    parser.add_argument("--registry", help="experiments.yaml: take DAG files, logs and standalone dir from it (needs --pool)")
+    parser.add_argument("--pool", help="Pool to report from --registry")
     parser.add_argument("--dag-files", nargs="+", help="Specific DAG files to use")
     parser.add_argument("--metl-logs", nargs="+", help="Specific metl.log files to use (default: metl.log)")
     parser.add_argument("--include-standalone", action="store_true", help="Include standalone training runs from standalone/ directory and UUID 861e7e66 runs")
@@ -1458,7 +1485,12 @@ Examples:
     # Determine output file - prioritize positional argument for backwards compatibility
     output_file = args.output_file if args.output_file else args.output
 
-    generator = SimpleCSVGenerator(args.dag_files, metl_logs=args.metl_logs, include_standalone=args.include_standalone, standalone_dir=args.standalone_dir)
+    if args.registry:
+        generator = _generator_from_registry(parser, args)
+    else:
+        if args.pool:
+            parser.error("--pool needs --registry")
+        generator = SimpleCSVGenerator(args.dag_files, metl_logs=args.metl_logs, include_standalone=args.include_standalone, standalone_dir=args.standalone_dir)
     generator.export_csv(output_file)
     print(f"CSV exported to: {output_file}")
 

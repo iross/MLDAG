@@ -22,7 +22,7 @@ resources.yaml      # compute sites to target (CHTC, OSPool, Annex names)
 config.yaml         # runtime settings (W&B API key, etc.)
 .env                # secrets (gitignored)
 pretrain_local.sh   # training script; installs htprovenance to bracket training
-justfile            # experiment-specific recipes (refresh, csv, report paths)
+justfile            # experiment-specific recipes
 ```
 
 ## Provenance (htprovenance)
@@ -56,31 +56,35 @@ hand-editing them.
 | Command | Purpose |
 |---|---|
 | `mldag-gen` | Generate DAG from Experiment.yaml |
-| `mldag-csv` | Build metrics CSV from DAG files and training logs |
+| `mldag-pull` | Copy registered experiments' DAG files and logs from their access points |
+| `mldag-csv` | Build metrics CSV from DAG files and training logs, or from a registry pool |
 | `mldag-report` | Generate experiment report from CSV |
 | `mldag-monitor` | HTCondor job monitor |
 | `mldag-dashboard` | Generate interactive HTML dashboard |
 
-## Minimal justfile for a new experiment repo
+## Tracking experiments for reports
 
-```just
-# Experiment-specific paths — override these
-AP_HOST := "ap40"
-AP_PATH := "/home/user/MY_EXPERIMENT"
+Reports are built from an experiment registry, `experiments.yaml`, kept in the
+repo that holds the experiments (for the PATh supplement runs,
+iross/path-supplement-experiments). Each entry names an experiment's access
+point, directory, DAG files and the report pools it counts toward; see
+`mldag/registry.py` for the format. Registering an experiment is one new entry:
 
-_refresh:
-    scp {{ AP_HOST }}:"{{ AP_PATH }}/metl.log" .
-    scp {{ AP_HOST }}:"{{ AP_PATH }}/*.dag*" .
-
-generate-csv:
-    uv run mldag-csv --dag-files *.dag --metl-logs metl.log --output full.csv
-
-generate-report:
-    uv run mldag-report full.csv
-
-hourly-site hours="24":
-    just generate-csv
-    uv run mldag-dashboard full.csv --output-dir site --hours {{ hours }}
-    git -C site push --force https://github.com/user/MY_EXPERIMENT.git HEAD:gh-pages
+```yaml
+experiments:
+  - name: delta
+    pools: [ospool, ospool-grand-total]
+    host: ap40
+    path: /home/ian.ross/single_proteins
+    dags: [many_protein_pretraining_with_delta.dag]
 ```
 
+```bash
+mldag-pull experiments.yaml                       # rsync each experiment into data/<name>/
+mldag-csv --registry experiments.yaml --pool ospool --output ospool.csv
+mldag-report ospool.csv --month 2026-12
+```
+
+Experiments marked `finished: true` are pulled once and then skipped. A
+`standalone:` entry points at a frozen local directory of standalone runs
+instead of an access point.
