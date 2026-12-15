@@ -62,13 +62,25 @@ hand-editing them.
 | `mldag-monitor` | HTCondor job monitor |
 | `mldag-dashboard` | Generate interactive HTML dashboard |
 
-## Tracking experiments for reports
+## Reports
 
-Reports are built from an experiment registry, `experiments.yaml`, kept in the
-repo that holds the experiments (for the PATh supplement runs,
-iross/path-supplement-experiments). Each entry names an experiment's access
-point, directory, DAG files and the report pools it counts toward; see
-`mldag/registry.py` for the format. Registering an experiment is one new entry:
+From an experiment directory, after copying its DAG files (`*.dag*`) and `metl.log` from the
+access point:
+
+```bash
+mldag-csv --dag-files my_experiment.dag --metl-logs metl.log --output full.csv
+mldag-report full.csv --month 2026-12
+mldag-dashboard full.csv --output-dir site --hours 24
+```
+
+With no arguments `mldag-csv` uses every `*.dag` and `metl.log` in the current directory.
+
+### Tracking several experiments with a registry (optional)
+
+To report across many experiments on several access points, list them in an
+`experiments.yaml` (format in `mldag/registry.py`; iross/path-supplement-experiments is a
+working example). Each entry names an experiment's access point, directory, DAG files and the
+report pools it counts toward, so registering an experiment is one new entry:
 
 ```yaml
 experiments:
@@ -85,6 +97,5 @@ mldag-csv --registry experiments.yaml --pool ospool --output ospool.csv
 mldag-report ospool.csv --month 2026-12
 ```
 
-Experiments marked `finished: true` are pulled once and then skipped. A
-`standalone:` entry points at a frozen local directory of standalone runs
-instead of an access point.
+Experiments marked `finished: true` are pulled once and then skipped. A `standalone:` entry
+points at a frozen local directory of standalone runs instead of an access point.

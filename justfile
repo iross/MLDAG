@@ -1,5 +1,5 @@
-# Experiment tracking and reports live with the experiments (see README, "Tracking
-# experiments for reports"); this justfile only covers the package itself.
+# Reports run from an experiment directory or a registry repo (see README, "Reports");
+# this justfile only covers the package itself.
 
 # Install / sync dependencies
 install:
