@@ -19,7 +19,7 @@ _refresh-ospool:
     scp ap40:/home/ian.ross/MLDAG_fixed_global/metl.log .
     scp ap40:"/home/ian.ross/single_proteins/metl.log" metl_delta.log
 
-_refresh-ospool-grand-total:
+_refresh-ospool-grand-total: _refresh-ospool
     #!/usr/bin/env bash
     set -euo pipefail
     remote=/ospool/ap40/data/ian.ross/MLDAG
@@ -32,6 +32,8 @@ _refresh-ospool-grand-total:
         rmdir "$tmp"
     done
     scp ap40:"$remote/metl.log" metl_misconfigured.log
+    scp ap40:"/home/ian.ross/single_protein_models_tacc/many_protein_pretraining_tacc.dag*" .
+    scp ap40:/home/ian.ross/single_protein_models_tacc/metl.log metl_tacc.log
 
 _refresh-chtc:
     scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/nairr_config_in_chtc/metl.log" metl_control.log
@@ -46,6 +48,12 @@ _refresh-chtc:
     scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models_with_ospool/many_protein_pretraining_with_ospool_run2.dag*" .
     scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models_metl_updates/metl.log" metl_single_protein_models_metl_updates.log
     scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models_metl_updates/many_protein_pretraining_updated_metl.dag*" .
+    scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models/metl.log" metl_single_protein_models.log
+    scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models/many_protein_pretraining.dag*" .
+    scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models_dgxspark/metl.log" metl_single_protein_models_dgxspark.log
+    scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models_dgxspark/many_protein_pretraining_dgx_spark.dag*" .
+    scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models_tinuai/metl.log" metl_single_protein_models_tinuai.log
+    scp iaross@ap2002.chtc.wisc.edu:"/home/iaross/single_protein_models_tinuai/many_protein_pretraining_tinuai_vera_rubin.dag*" .
 
 _csv-ospool:
     uv run mldag-csv \
@@ -60,7 +68,9 @@ _csv-ospool-grand-total:
                     ospool_pretraining.dag \
                     global_pretraining_with_ospool_misconfigured.dag \
                     global_pretraining_with_ospool_w_anvil_misconfigured.dag \
-        --metl-logs metl.log metl_misconfigured.log \
+                    many_protein_pretraining_with_delta.dag \
+                    many_protein_pretraining_tacc.dag \
+        --metl-logs metl.log metl_misconfigured.log metl_delta.log metl_tacc.log \
         --include-standalone \
         --output full_ospool-grand-total.csv
 
@@ -68,8 +78,12 @@ _csv-chtc:
     uv run mldag-csv \
         --dag-files experiment_devices.dag* trainingrun*.dag* many_protein_pretraining_with_ospool.dag* many_protein_pretraining_with_ospool_device_constrained_runs.dag* many_protein_pretraining_with_ospool_run2.dag* many_protein_pretraining_with_ospool_device_constrained_runs_run2.dag* \
                     many_protein_pretraining_updated_metl.dag* \
+                    many_protein_pretraining.dag many_protein_pretraining_dgx_spark.dag \
+                    many_protein_pretraining_tinuai_vera_rubin.dag \
         --metl-logs metl_control.log metl_experiment_devices.log metl_single_protein_models_gpu_device_constrained.log \
             metl_single_protein_models_with_ospool.log metl_single_protein_models_metl_updates.log \
+            metl_single_protein_models.log metl_single_protein_models_dgxspark.log \
+            metl_single_protein_models_tinuai.log \
         --output full_chtc.csv
 
 # Refresh data from remote (pool=ospool or pool=chtc)

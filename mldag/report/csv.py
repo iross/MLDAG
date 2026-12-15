@@ -16,6 +16,8 @@ from typing import Dict, List, Optional, Set, Any, Tuple
 from dataclasses import dataclass
 import glob
 
+from mldag.report.sites import infer_site
+
 
 @dataclass
 class JobAttempt:
@@ -70,9 +72,12 @@ class JobAttempt:
     # Resource information
     targeted_resource: str = ""
     glidein_resource_name: str = ""  # OSPool specific: actual resource name from GLIDEIN_ResourceName
+    execute_host: str = ""  # Hostname from the execute event's SlotName
+    inferred_site: str = ""  # OSPool site inferred from execute_host (see mldag.report.sites)
 
     # Run identification
     run_uuid: str = ""  # UUID from DAG VARS definition identifying the training run
+    protein: str = ""  # From DAG VARS; set only for single-protein runs
 
     # Training information
     epochs_completed: int = 1  # Default to 1 for regular epoch-based jobs
@@ -126,16 +131,20 @@ class SimpleCSVGenerator:
         print(f"Found DAG nodes log files: {self.nodes_log_files}")
         print(f"Found metl.log files: {self.metl_logs}")
 
-    def parse_dag_files(self) -> Tuple[Dict[str, str], Dict[Tuple[str, str], str], Dict[Tuple[str, str], str]]:
-        """Parse DAG files to extract job name to DAG source mapping, resource names, and run UUIDs.
+    def parse_dag_files(self) -> Tuple[Dict[str, List[str]], Dict[Tuple[str, str], str],
+                                       Dict[Tuple[str, str], str], Dict[Tuple[str, str], str]]:
+        """Parse DAG files to extract job name to DAG source mapping, resource names, run UUIDs, and proteins.
 
         Returns:
-            Tuple of (job_to_dag_mapping, (job_name, dag_source)_to_resource_mapping, (job_name, dag_source)_to_run_uuid_mapping)
+            Tuple of (job_name_to_dag_sources (every DAG defining the job, in --dag-files order),
+            (job_name, dag_source)_to_resource_mapping,
+            (job_name, dag_source)_to_run_uuid_mapping, (job_name, dag_source)_to_protein_mapping)
         """
-        job_to_dag = {}
+        job_to_dag: Dict[str, List[str]] = {}
         job_to_dag_files: Dict[str, Set[str]] = {}
         job_dag_to_resource = {}
         job_dag_to_run_uuid = {}
+        job_dag_to_protein = {}
 
         for dag_file in self.dag_files:
             dag_source = Path(dag_file).stem
@@ -150,7 +159,9 @@ class SimpleCSVGenerator:
                         parts = line.split()
                         if len(parts) >= 2:
                             job_name = parts[1]
-                            job_to_dag[job_name] = dag_source
+                            sources = job_to_dag.setdefault(job_name, [])
+                            if dag_source not in sources:
+                                sources.append(dag_source)
                             job_to_dag_files.setdefault(job_name, set()).add(dag_file)
 
                 # Parse VARS lines to extract ResourceName and run_uuid for this specific DAG
@@ -170,11 +181,16 @@ class SimpleCSVGenerator:
                     if uuid_match:
                         job_dag_to_run_uuid[(job_name, dag_source)] = uuid_match.group(1)
 
+                    # Single-protein DAGs name the protein; global-configuration DAGs don't
+                    protein_match = re.search(r'protein="([^"]*)"', vars_content)
+                    if protein_match:
+                        job_dag_to_protein[(job_name, dag_source)] = protein_match.group(1)
+
         self._warn_ambiguous_job_names(job_to_dag_files)
         print(f"Found {len(job_to_dag)} jobs across {len(self.dag_files)} DAG files")
         print(f"Found {len(job_dag_to_resource)} job-DAG resource mappings")
         print(f"Found {len(job_dag_to_run_uuid)} job-DAG run UUID mappings")
-        return job_to_dag, job_dag_to_resource, job_dag_to_run_uuid
+        return job_to_dag, job_dag_to_resource, job_dag_to_run_uuid, job_dag_to_protein
 
     def _warn_ambiguous_job_names(self, job_to_dag_files: Dict[str, Set[str]]) -> None:
         """Warn when a job name is shared by DAGs that lack a .dagman.out file.
@@ -609,9 +625,11 @@ class SimpleCSVGenerator:
                     attempt['transfer_input_start_time'] = transfer_start_time
                     attempt['transfer_input_end_time'] = transfer_end_time
 
-            # Parse GLIDEIN_ResourceName from the event 001 block
+            # Parse the execute host and GLIDEIN_ResourceName from the event 001 block
             # Look in the lines immediately following this execution event
             exec_line_index = exec_event['line_index']
+            address_match = re.search(r'host: <(\d+\.\d+\.\d+\.\d+)', lines[exec_line_index])
+            attempt['execute_address'] = address_match.group(1) if address_match else ''
             glidein_resource_name = ''
             # Check up to 30 lines after the event 001 line for GLIDEIN_ResourceName
             for offset in range(1, 31):
@@ -620,6 +638,8 @@ class SimpleCSVGenerator:
                     # Stop if we hit another event (starts with a number followed by space and parenthesis)
                     if re.match(r'^\d{3} \(', check_line):
                         break
+                    if check_line.startswith('SlotName: '):
+                        attempt['execute_host'] = check_line.split()[-1].rsplit('@', 1)[-1]
                     # Look for GLIDEIN_ResourceName
                     if check_line.startswith('GLIDEIN_ResourceName ='):
                         glidein_match = re.match(r'GLIDEIN_ResourceName\s*=\s*"([^"]+)"', check_line)
@@ -1048,6 +1068,24 @@ class SimpleCSVGenerator:
                 attempt['gpu_id'] = first_gpu.get('Id', '')
                 attempt['gpu_pci_bus_id'] = first_gpu.get('DevicePciBusId', '')
 
+    @staticmethod
+    def _dag_for_unmapped_cluster(cluster_id: int, candidates: List[str],
+                                  dag_mappings: Dict[str, Dict[int, str]]) -> str:
+        """Pick the DAG for a cluster that no .dagman.out lists, from DAGs sharing its job name.
+
+        A DAG whose .dagman.out starts at a later cluster ID was submitted after this
+        cluster, so it can't own it (cluster IDs only grow on one schedd). Of the DAGs left,
+        the last one in --dag-files order wins. If the cluster predates every candidate (e.g.
+        an earlier run whose .dagman.out was overwritten), the earliest-started DAG wins.
+        """
+        eligible = [
+            dag for dag in candidates
+            if not dag_mappings.get(dag) or min(dag_mappings[dag]) <= cluster_id
+        ]
+        if eligible:
+            return eligible[-1]
+        return min(candidates, key=lambda dag: min(dag_mappings[dag]))
+
     def extract_job_name_from_metl(self, cluster_id: int) -> Optional[str]:
         """Try to extract job name from DAG Node info in metl.log submission events.
 
@@ -1076,7 +1114,7 @@ class SimpleCSVGenerator:
 
     def generate_attempts(self) -> List[JobAttempt]:
         """Generate all JobAttempt objects."""
-        job_to_dag, job_dag_to_resource, job_dag_to_run_uuid = self.parse_dag_files()
+        job_to_dag, job_dag_to_resource, job_dag_to_run_uuid, job_dag_to_protein = self.parse_dag_files()
         dag_mappings = self.parse_dagman_out_files()
         rescued_clusters = self.parse_rescue_events()
         gpu_details = self.parse_nodes_log_files()
@@ -1098,7 +1136,8 @@ class SimpleCSVGenerator:
                     job_name = self.extract_job_name_from_metl(cluster_id)
 
                     if job_name and job_name in job_to_dag:
-                        dag_source = job_to_dag[job_name]
+                        dag_source = self._dag_for_unmapped_cluster(
+                            cluster_id, job_to_dag[job_name], dag_mappings)
                     elif job_name:
                         # Job name found in metl.log but not in DAG files
                         dag_source = "not_in_dag"
@@ -1184,6 +1223,10 @@ class SimpleCSVGenerator:
                 if not attempt.glidein_resource_name:
                     attempt.glidein_resource_name = attempt_data.get('glidein_resource_name', '')
 
+                attempt.execute_host = attempt_data.get('execute_host', '')
+                attempt.inferred_site = infer_site(
+                    attempt.execute_host, attempt_data.get('execute_address', ''))
+
                 # Fill in training information
                 attempt.epochs_completed = attempt_data.get('epochs_completed', 1)
 
@@ -1209,6 +1252,7 @@ class SimpleCSVGenerator:
 
                 # Fill in run UUID from DAG VARS
                 attempt.run_uuid = job_dag_to_run_uuid.get((job_name, dag_source), '')
+                attempt.protein = job_dag_to_protein.get((job_name, dag_source), '')
 
                 # Filter out jobs that went directly from released to aborted without execution
                 # These likely sat idle until they were aborted
@@ -1296,8 +1340,8 @@ class SimpleCSVGenerator:
         output_path.parent.mkdir(parents=True, exist_ok=True)
 
         fieldnames = [
-            'Job Name', 'DAG Source', 'Run UUID', 'HTCondor Cluster ID', 'Attempt Sequence',
-            'Final Status', 'Targeted Resource', 'GLIDEIN Resource Name', 'Submit Time', 'Start Time', 'End Time',
+            'Job Name', 'DAG Source', 'Run UUID', 'Protein', 'HTCondor Cluster ID', 'Attempt Sequence',
+            'Final Status', 'Targeted Resource', 'GLIDEIN Resource Name', 'Execute Host', 'Inferred Site', 'Submit Time', 'Start Time', 'End Time',
             'Execution Duration (seconds)', 'Execution Duration (human)',
             'Total Duration (seconds)', 'Total Duration (human)',
             'Total Bytes Sent', 'Total Bytes Received',
@@ -1338,11 +1382,14 @@ class SimpleCSVGenerator:
                         'Job Name': attempt.job_name,
                         'DAG Source': attempt.dag_source,
                         'Run UUID': attempt.run_uuid,
+                        'Protein': attempt.protein,
                         'HTCondor Cluster ID': attempt.cluster_id,
                         'Attempt Sequence': attempt.attempt_sequence,
                         'Final Status': attempt.final_status or "",
                         'Targeted Resource': attempt.targeted_resource,
                         'GLIDEIN Resource Name': attempt.glidein_resource_name,
+                        'Execute Host': attempt.execute_host,
+                        'Inferred Site': attempt.inferred_site,
                         'Submit Time': self.format_datetime(attempt.submit_time),
                         'Start Time': self.format_datetime(attempt.start_time),
                         'End Time': self.format_datetime(attempt.end_time),

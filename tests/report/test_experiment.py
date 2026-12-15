@@ -207,9 +207,150 @@ def test_executive_summary_lists_gpu_devices_and_sites(tmp_path):
     assert [line.split()[-2:] for line in lines if line.startswith("GPU Device Types")] == [
         ["2", "3"]
     ]
-    assert [line.split()[-2:] for line in lines if line.startswith("Sites ")] == [["2", "3"]]
+    assert [line.split()[-2:] for line in lines if line.startswith("Sites ")] == [["1", "2"]]
     assert "  • NVIDIA A100" in lines
     assert "  • MIG slice (model not recorded)  [this period]" in lines
     assert "  • UCSD-NRP  [this period]" in lines
     assert "  • delta" in lines
     assert "  • ospool (site not recorded)  [this period]" in lines
+
+
+def test_site_falls_back_to_inferred_site(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv",
+        [
+            ("run0-train_epoch0", "2026-09-01 10:00", "2026-09-01 12:00"),
+            ("run0-train_epoch1", "2026-09-02 10:00", "2026-09-02 12:00"),
+            ("run0-train_epoch2", "2026-09-03 10:00", "2026-09-03 12:00"),
+        ],
+    )
+    df = pd.read_csv(csv_path)
+    df["Number of GPUs"] = 1
+    df["Targeted Resource"] = "ospool"
+    df["GLIDEIN Resource Name"] = ["Duke-NCShare-CE1", None, None]
+    df["Inferred Site"] = ["PDX-Coeus-CE1", "SLU-Libra-CE1", None]
+    df.to_csv(csv_path, index=False)
+
+    analyzer = ExperimentAnalyzer(str(csv_path), str(tmp_path / "out"))
+    lines = analyzer._build_executive_summary_lines()
+
+    assert "Sites: 2" in lines
+    sites = lines[lines.index("Sites:") + 1:]
+    assert sites == [
+        "  • Duke-NCShare-CE1",
+        "  • SLU-Libra-CE1",
+        "  • ospool (site not recorded)",
+    ]
+
+
+def test_executive_summary_splits_single_protein_from_global_baseline(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv",
+        [
+            ("run0-train_epoch29", "2026-09-01 10:00", "2026-09-01 12:00"),
+            ("run1-train_epoch29", "2026-09-02 10:00", "2026-09-02 12:00"),
+            ("run1-train_epoch28", "2026-09-02 08:00", "2026-09-02 10:00"),
+            ("run_h100_0-train_epoch29", "2026-09-03 10:00", "2026-09-03 12:00"),
+        ],
+    )
+    df = pd.read_csv(csv_path)
+    df["Protein"] = ["avgfp", "pten", "pten", None]
+    df["Number of GPUs"] = [1, 1, 2, 4]
+    df.to_csv(csv_path, index=False)
+
+    analyzer = ExperimentAnalyzer(str(csv_path), str(tmp_path / "out"))
+    lines = analyzer._build_executive_summary_lines()
+
+    epochs_at = lines.index("Completed Epochs: 4")
+    assert lines[epochs_at + 1 : epochs_at + 3] == [
+        "  Single-protein: 3",
+        "  Global baseline: 1",
+    ]
+    models_at = lines.index("Completed Models (30 epochs done): 3")
+    assert lines[models_at + 1 : models_at + 3] == [
+        "  Single-protein: 2",
+        "  Global baseline: 1",
+    ]
+    hours_at = lines.index("GPU Hours: 16")
+    assert lines[hours_at + 1 : hours_at + 3] == [
+        "  Single-protein: 8",
+        "  Global baseline: 8",
+    ]
+
+
+def test_executive_summary_skips_split_without_protein_column(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv", [("run0-train_epoch29", "2026-09-01 10:00", "2026-09-01 12:00")]
+    )
+    df = pd.read_csv(csv_path).drop(columns=["Protein"], errors="ignore")
+    df.to_csv(csv_path, index=False)
+
+    analyzer = ExperimentAnalyzer(str(csv_path), str(tmp_path / "out"))
+    lines = analyzer._build_executive_summary_lines()
+
+    assert not any("Single-protein" in line for line in lines)
+
+
+def _with_proteins(csv_path, proteins):
+    df = pd.read_csv(csv_path)
+    df["Protein"] = proteins
+    df["Number of GPUs"] = 1
+    df.to_csv(csv_path, index=False)
+
+
+def test_executive_summary_skips_split_when_all_runs_are_global(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv", [("run0-train_epoch29", "2026-09-01 10:00", "2026-09-01 12:00")]
+    )
+    _with_proteins(csv_path, [None])
+
+    analyzer = ExperimentAnalyzer(str(csv_path), str(tmp_path / "out"))
+    lines = analyzer._build_executive_summary_lines()
+
+    assert not any("Single-protein" in line for line in lines)
+
+
+def test_executive_summary_month_keeps_split_when_period_has_one_run_type(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv",
+        [
+            ("run0-train_epoch29", "2026-08-20 10:00", "2026-08-20 12:00"),
+            ("run1-train_epoch29", "2026-09-10 10:00", "2026-09-10 12:00"),
+        ],
+    )
+    _with_proteins(csv_path, ["avgfp", None])
+
+    start, end = _parse_month("2026-09")
+    analyzer = ExperimentAnalyzer(
+        str(csv_path), str(tmp_path / "out"), start_date=start, end_date=end
+    )
+    lines = [line.split() for line in analyzer._build_executive_summary_lines()]
+    epochs_at = lines.index(["Completed", "Epochs", "1", "2"])
+
+    assert lines[epochs_at + 1] == ["Single-protein", "0", "1"]
+    assert lines[epochs_at + 2] == ["Global", "baseline", "1", "1"]
+
+
+def test_executive_summary_all_time_stops_at_period_end(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv",
+        [
+            ("run0-train_epoch28", "2026-08-20 10:00", "2026-08-20 12:00"),
+            ("run0-train_epoch29", "2026-09-10 10:00", "2026-09-10 12:00"),
+            ("run1-train_epoch29", "2026-10-02 10:00", "2026-10-02 12:00"),
+        ],
+    )
+    _set_gpus(csv_path, [1, 1, 1])
+
+    start, end = _parse_month("2026-09")
+    analyzer = ExperimentAnalyzer(
+        str(csv_path), str(tmp_path / "out"), start_date=start, end_date=end
+    )
+    rows = {
+        line.split("  ")[0].strip(): line.split()[-2:]
+        for line in analyzer._build_executive_summary_lines()[3:]
+    }
+
+    assert rows["Completed Epochs"] == ["1", "2"]
+    assert rows["Completed Models (30 epochs done)"] == ["1", "1"]
+    assert rows["GPU Hours"] == ["2", "4"]
