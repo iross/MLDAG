@@ -329,3 +329,28 @@ def test_executive_summary_month_keeps_split_when_period_has_one_run_type(tmp_pa
 
     assert lines[epochs_at + 1] == ["Single-protein", "0", "1"]
     assert lines[epochs_at + 2] == ["Global", "baseline", "1", "1"]
+
+
+def test_executive_summary_all_time_stops_at_period_end(tmp_path):
+    csv_path = write_jobs_csv(
+        tmp_path / "jobs.csv",
+        [
+            ("run0-train_epoch28", "2026-08-20 10:00", "2026-08-20 12:00"),
+            ("run0-train_epoch29", "2026-09-10 10:00", "2026-09-10 12:00"),
+            ("run1-train_epoch29", "2026-10-02 10:00", "2026-10-02 12:00"),
+        ],
+    )
+    _set_gpus(csv_path, [1, 1, 1])
+
+    start, end = _parse_month("2026-09")
+    analyzer = ExperimentAnalyzer(
+        str(csv_path), str(tmp_path / "out"), start_date=start, end_date=end
+    )
+    rows = {
+        line.split("  ")[0].strip(): line.split()[-2:]
+        for line in analyzer._build_executive_summary_lines()[3:]
+    }
+
+    assert rows["Completed Epochs"] == ["1", "2"]
+    assert rows["Completed Models (30 epochs done)"] == ["1", "1"]
+    assert rows["GPU Hours"] == ["2", "4"]

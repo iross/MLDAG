@@ -61,6 +61,8 @@ class ExperimentAnalyzer:
             self.period = self._date_range_bounds(start_date, end_date)
             self.df = self._filter_active(self.df, *self.period)
             print(f"Filtered to jobs active between {start_date} and {end_date}: {len(self.df)} attempts")
+            if end_date is not None:
+                self.all_df = self._through(self.all_df, self.period[1])
 
         self.validate_data()
 
@@ -1713,6 +1715,17 @@ class ExperimentAnalyzer:
             gpu_data['Execution Duration (seconds)'] / 3600 * gpu_data['Number of GPUs']
         )
         return gpu_data
+
+    @staticmethod
+    def _through(df: pd.DataFrame, end: pd.Timestamp) -> pd.DataFrame:
+        """Restrict to attempts that ended by end, or that hadn't ended but were submitted by it.
+
+        Caps the executive summary's All Time column at the report period's end, so a report
+        for a past month gives the same totals however long after the month the data is pulled.
+        """
+        ended = df['End Time'].notna() & (df['End Time'] <= end)
+        unfinished = df['End Time'].isna() & (df['Submit Time'] <= end)
+        return df[ended | unfinished]
 
     def _ended_in_period(self, df: pd.DataFrame) -> pd.DataFrame:
         """Restrict to attempts that ended within the report period (all rows if unfiltered).
